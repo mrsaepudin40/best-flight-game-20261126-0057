@@ -1,17 +1,22 @@
-// The renderer: golden-hour sky, sea, the volcanic island chain, the
-// runway, the glowing rings, the plane and the cockpit frame. One canvas,
-// one style: warm low sun, teal sea, green terraces, red-trimmed plane.
+// The renderer: golden-hour sky, a perspective ground plane that narrows
+// to the horizon, a runway receding into the distance, glowing ring tunnels
+// ahead, the plane and the cockpit frame. One canvas, one style: warm low
+// sun, teal sea, green terraces, red-trimmed plane.
 // The chase view keeps the plane low-centre and the world moving past it.
 import { PALETTE, VIEW } from './config.js';
 import { drawAircraft, drawWreck } from './aircraft.js';
 import { drawHud } from './hud.js';
-import { groundHeightAt, STRIPS } from './terrain.js';
+import { STRIPS } from './terrain.js';
 import { nextRing } from './rings.js';
 
 export const SCREEN_TITLE = 0;
 export const SCREEN_PLAY = 1;
 export const SCREEN_PAUSED = 2;
 export const SCREEN_OVER = 3;
+
+// The world area runs to the top of the bottom HUD panel.
+const GROUND_BOTTOM = 602;
+const VP_X = 640;
 
 function skyGradient(ctx) {
   const gradient = ctx.createLinearGradient(0, 0, 0, VIEW.horizonY + 40);
@@ -52,158 +57,292 @@ function drawClouds(ctx, state, time) {
   }
 }
 
-function islandRidge(ctx, baseY, height, colour, peakX, peakSharp) {
-  ctx.fillStyle = colour;
+// --- Perspective projection -------------------------------------------
+// Everything ahead is measured in nautical miles along the route.
+// depthFrac: 0 at the plane, -> 1 far away. Ground points slide from the
+// bottom edge of the world area up to the horizon as they recede.
+function depthFrac(aheadNm) {
+  return Math.max(0, aheadNm) / (Math.max(0, aheadNm) + 2.5);
+}
+
+function groundY(aheadNm, horizonY) {
+  const f = depthFrac(aheadNm);
+  return horizonY + (GROUND_BOTTOM - horizonY) * Math.pow(1 - f, 1.6);
+}
+
+function groundX(aheadNm, lateralNm, flight) {
+  const f = depthFrac(aheadNm);
+  return VP_X + (lateralNm - flight.lateralNm) * 520 * Math.pow(1 - f, 0.85);
+}
+
+function drawVolcano(ctx, horizonY, time, peakX, baseW, height, haze) {
+  const peakY = horizonY - height;
+  ctx.save();
+  ctx.globalAlpha = 1 - haze * 0.55;
+  ctx.fillStyle = PALETTE.volcano;
   ctx.beginPath();
-  ctx.moveTo(0, baseY);
-  ctx.lineTo(peakX - 260, baseY - height * 0.35);
-  ctx.lineTo(peakX - 60, baseY - height * peakSharp);
-  ctx.lineTo(peakX, baseY - height);
-  ctx.lineTo(peakX + 70, baseY - height * peakSharp);
-  ctx.lineTo(peakX + 300, baseY - height * 0.3);
-  ctx.lineTo(VIEW.width, baseY);
+  ctx.moveTo(peakX - baseW / 2, horizonY + 2);
+  ctx.lineTo(peakX - 26, peakY + height * 0.22);
+  ctx.lineTo(peakX, peakY);
+  ctx.lineTo(peakX + 26, peakY + height * 0.22);
+  ctx.lineTo(peakX + baseW / 2, horizonY + 2);
   ctx.closePath();
   ctx.fill();
-}
-
-function drawVolcanoSmoke(ctx, peakX, peakY, time) {
-  for (let i = 0; i < 3; i += 1) {
-    const rise = ((time * 12 + i * 40) % 120) / 120;
-    ctx.globalAlpha = 0.5 - rise * 0.4;
-    ctx.fillStyle = '#e8e0d0';
-    ctx.beginPath();
-    ctx.arc(peakX + 18 + rise * 26, peakY - 14 - rise * 70, 12 + rise * 18, 0, Math.PI * 2);
-    ctx.fill();
-  }
-  ctx.globalAlpha = 1;
-}
-
-function drawWorld(ctx, state, time, showRing) {
-  const flight = state.flight;
-  const altFactor = Math.max(0, Math.min(1, flight.altitude / 3500));
-  const horizonY = VIEW.horizonY - altFactor * 36 + flight.pitch * 1.2;
-  skyGradient(ctx);
-  drawSun(ctx, time);
-  drawClouds(ctx, state, time);
-
-  // Far volcano ridge, then nearer green islands, then the sea band.
-  const farY = horizonY + 62;
-  islandRidge(ctx, farY, 150, PALETTE.islandFar, 330, 0.82);
+  // Small snow cap hugging the peak.
   ctx.fillStyle = PALETTE.volcanoSnow;
   ctx.beginPath();
-  ctx.moveTo(306, farY - 150);
-  ctx.lineTo(330, farY - 150 + 0);
-  ctx.lineTo(318, farY - 118);
-  ctx.lineTo(342, farY - 118);
+  ctx.moveTo(peakX - 15, peakY + height * 0.13);
+  ctx.lineTo(peakX, peakY);
+  ctx.lineTo(peakX + 15, peakY + height * 0.13);
+  ctx.lineTo(peakX + 8, peakY + height * 0.2);
+  ctx.lineTo(peakX, peakY + height * 0.16);
+  ctx.lineTo(peakX - 8, peakY + height * 0.2);
   ctx.closePath();
   ctx.fill();
-  drawVolcanoSmoke(ctx, 330, farY - 150, time);
-  islandRidge(ctx, farY + 46, 92, PALETTE.islandNear, 900, 0.6);
+  // Smoke drifting off the crater.
+  for (let i = 0; i < 3; i += 1) {
+    const rise = ((time * 12 + i * 40) % 120) / 120;
+    ctx.globalAlpha = (0.5 - rise * 0.4) * (1 - haze * 0.5);
+    ctx.fillStyle = '#e8e0d0';
+    ctx.beginPath();
+    ctx.arc(peakX + 18 + rise * 26, peakY - 10 - rise * 60, 10 + rise * 16, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
+}
 
-  // Sea with sun glitter.
-  const sea = ctx.createLinearGradient(0, farY + 40, 0, VIEW.height - 118);
-  sea.addColorStop(0, PALETTE.sea);
+function drawGroundPlane(ctx, state, horizonY) {
+  // Sea: hazy pale at the horizon, deep teal near the viewer.
+  const sea = ctx.createLinearGradient(0, horizonY, 0, GROUND_BOTTOM);
+  sea.addColorStop(0, '#8fb4bd');
+  sea.addColorStop(0.35, PALETTE.sea);
   sea.addColorStop(1, PALETTE.seaDeep);
   ctx.fillStyle = sea;
-  ctx.fillRect(0, farY + 40, VIEW.width, VIEW.height - 118 - farY - 40);
-  ctx.fillStyle = 'rgba(255, 217, 138, 0.35)';
-  for (let i = 0; i < 14; i += 1) {
-    const x = 880 + ((i * 67 + time * 8) % 320);
-    const y = farY + 60 + i * 14;
-    ctx.fillRect(x, y, 34 - i, 2);
-  }
+  ctx.fillRect(0, horizonY, VIEW.width, GROUND_BOTTOM - horizonY);
 
-  // Near coastline: rice terraces on the left, a fishing village, a strip.
-  const coastY = VIEW.height - 118;
-  ctx.fillStyle = PALETTE.islandNear;
-  ctx.beginPath();
-  ctx.moveTo(0, coastY - 74);
-  ctx.quadraticCurveTo(220, coastY - 120, 460, coastY - 70);
-  ctx.quadraticCurveTo(700, coastY - 30, 900, coastY - 66);
-  ctx.quadraticCurveTo(1120, coastY - 96, VIEW.width, coastY - 52);
-  ctx.lineTo(VIEW.width, coastY);
-  ctx.lineTo(0, coastY);
-  ctx.closePath();
-  ctx.fill();
-  // Terrace stripes.
-  ctx.strokeStyle = 'rgba(127, 176, 105, 0.9)';
-  ctx.lineWidth = 5;
-  for (let i = 0; i < 5; i += 1) {
+  // Converging perspective lines: the ground rushing toward the plane.
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.06)';
+  ctx.lineWidth = 1;
+  for (let off = -6; off <= 6; off += 1.5) {
     ctx.beginPath();
-    ctx.moveTo(20, coastY - 66 + i * 12);
-    ctx.quadraticCurveTo(220, coastY - 104 + i * 12, 440, coastY - 62 + i * 12);
+    ctx.moveTo(VP_X, horizonY);
+    ctx.lineTo(VP_X + off * 260, GROUND_BOTTOM);
     ctx.stroke();
   }
-  // Village lights.
-  ctx.fillStyle = PALETTE.village;
-  for (let i = 0; i < 9; i += 1) {
-    const x = 960 + i * 30;
-    const y = coastY - 58 - ((i * 37) % 22);
-    ctx.fillRect(x, y, 7, 7);
+  // Distance bands, bunched near the horizon, spreading near the viewer.
+  for (const d of [1.5, 3, 5, 8, 13]) {
+    const y = groundY(d, horizonY);
+    const f = depthFrac(d);
+    ctx.strokeStyle = `rgba(255, 255, 255, ${0.02 + (1 - f) * 0.07})`;
+    ctx.lineWidth = 1 + (1 - f) * 1.5;
+    ctx.beginPath();
+    ctx.moveTo(0, y);
+    ctx.lineTo(VIEW.width, y);
+    ctx.stroke();
   }
 
-  // Every airstrip ahead, drawn as a lit runway.
-  for (let i = 0; i < STRIPS.length; i += 1) drawStrip(ctx, state, i, coastY, time);
-  if (showRing !== false) drawNextRing(ctx, state, horizonY);
+  // Sun glitter: a golden path on the sea, converging toward the horizon.
+  for (let i = 0; i < 10; i += 1) {
+    const d = 1 + i * 1.6;
+    const f = depthFrac(d);
+    const y = groundY(d, horizonY);
+    const w = 130 * (1 - f) + 14;
+    ctx.fillStyle = `rgba(255, 217, 138, ${0.34 - f * 0.2})`;
+    ctx.fillRect(VP_X + 300 * (1 - f) - w / 2, y, w, 2);
+  }
+
+  // Cloud shadows drifting over the sea.
+  ctx.fillStyle = 'rgba(10, 32, 48, 0.12)';
+  for (let i = 0; i < 6; i += 1) {
+    const cloud = state.terrain.clouds[i * 4];
+    if (!cloud) continue;
+    const d = ((cloud.nm - state.flight.distanceNm * 0.4) % 30 + 30) % 30;
+    if (d < 0.6) continue;
+    const f = depthFrac(d);
+    const x = groundX(d, (cloud.y % 5) - 2, state.flight);
+    const y = groundY(d, horizonY);
+    ctx.beginPath();
+    ctx.ellipse(x, y, 120 * (1 - f) + 20, 12 * (1 - f) + 4, 0, 0, Math.PI * 2);
+    ctx.fill();
+  }
 }
 
-function drawStrip(ctx, state, index, coastY, time) {
+function drawIslands(ctx, state, horizonY) {
+  const dist = state.flight.distanceNm;
+  for (const island of state.terrain.islands) {
+    const dNear = Math.max(0, island.centreNm - island.widthNm / 2 - dist);
+    const dFar = island.centreNm + island.widthNm / 2 - dist;
+    if (dFar < 0 || dNear > 30) continue;
+    const fNear = depthFrac(dNear);
+    const fFar = depthFrac(dFar);
+    const halfW = island.widthNm / 2;
+    const yNear = groundY(dNear, horizonY);
+    const yFar = groundY(dFar, horizonY);
+    const xNearL = groundX(dNear, -halfW, state.flight);
+    const xNearR = groundX(dNear, halfW, state.flight);
+    const xFarL = groundX(dFar, -halfW * 0.7, state.flight);
+    const xFarR = groundX(dFar, halfW * 0.7, state.flight);
+    // Far islands fade into haze; near ones are solid green.
+    const haze = Math.min(1, dFar / 24);
+    ctx.fillStyle = haze > 0.55 ? PALETTE.islandFar : PALETTE.islandNear;
+    ctx.globalAlpha = 1 - haze * 0.35;
+    ctx.beginPath();
+    ctx.moveTo(xNearL, yNear);
+    ctx.lineTo(xFarL, yFar);
+    ctx.lineTo(xFarR, yFar);
+    ctx.lineTo(xNearR, yNear);
+    ctx.closePath();
+    ctx.fill();
+    ctx.globalAlpha = 1;
+    // A ridge line along the island's spine.
+    ctx.strokeStyle = haze > 0.55 ? 'rgba(93, 74, 122, 0.8)' : 'rgba(47, 107, 79, 0.9)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(xFarL, yFar);
+    ctx.lineTo((xFarL + xFarR) / 2, yFar - 26 * (1 - fFar) - 8);
+    ctx.lineTo(xFarR, yFar);
+    ctx.stroke();
+    // Rice terraces on near islands: arcs that follow the perspective.
+    if (haze < 0.5) {
+      ctx.strokeStyle = 'rgba(127, 176, 105, 0.9)';
+      ctx.lineWidth = 3;
+      for (let i = 0; i < 3; i += 1) {
+        const ty = yNear - 8 - i * 9 * (1 - fNear);
+        ctx.beginPath();
+        ctx.moveTo(xNearL + 20, ty);
+        ctx.quadraticCurveTo(VP_X, ty - 14, xNearR - 20, ty);
+        ctx.stroke();
+      }
+    }
+  }
+}
+
+function drawStrip(ctx, state, index, horizonY, time, showLabel) {
   const strip = STRIPS[index];
   if (!strip) return;
-  const ahead = strip.nm - state.flight.distanceNm;
-  if (ahead < -1 || ahead > 26) return;
-  const scale = Math.max(0.25, 1 - ahead / 30);
-  const x = VIEW.width / 2 + ahead * 26 - 130 * scale;
-  const y = coastY - 44 * scale - 8;
-  const w = 260 * scale;
-  const h = 14 * scale + 4;
+  const dist = state.flight.distanceNm;
+  // A strip whose far threshold is already behind the plane is gone:
+  // without this guard the clamped near edge fabricates a runway that
+  // starts under the plane and runs to the bottom of the frame.
+  if (strip.nm + strip.lengthNm / 2 - dist < -0.5) return;
+  const dNear = Math.max(0, strip.nm - strip.lengthNm / 2 - dist);
+  if (dNear > 14) return;
+  // The runway is drawn longer than its physics length so it visibly
+  // recedes into the distance instead of ending in a stub.
+  const dFar = Math.max(dNear + 6, strip.nm + strip.lengthNm / 2 - dist);
+  if (dFar < 0 || dNear > 26) return;
+  const halfW = 0.32;
+  const yNear = groundY(dNear, horizonY);
+  const yFar = groundY(dFar, horizonY);
+  const xNearL = groundX(dNear, -halfW, state.flight);
+  const xNearR = groundX(dNear, halfW, state.flight);
+  const xFarL = groundX(dFar, -halfW, state.flight);
+  const xFarR = groundX(dFar, halfW, state.flight);
   ctx.fillStyle = PALETTE.runway;
-  ctx.fillRect(x, y, w, h);
+  ctx.beginPath();
+  ctx.moveTo(xNearL, yNear);
+  ctx.lineTo(xFarL, yFar);
+  ctx.lineTo(xFarR, yFar);
+  ctx.lineTo(xNearR, yNear);
+  ctx.closePath();
+  ctx.fill();
+  // Centreline dashes, shrinking with distance.
   ctx.fillStyle = '#e8e8e8';
-  for (let i = 0; i < 5; i += 1) ctx.fillRect(x + (w / 6) * (i + 0.5), y + h / 2 - 1, 10 * scale, 2);
+  const dashes = 6;
+  for (let i = 0; i < dashes; i += 1) {
+    const t = (i + 0.5) / dashes;
+    const d = dNear + (dFar - dNear) * t;
+    const y = groundY(d, horizonY);
+    const x = groundX(d, 0, state.flight);
+    const w = 16 * (1 - depthFrac(d)) + 3;
+    ctx.fillRect(x - w / 2, y - 1, w, 2);
+  }
+  // Edge lights converging toward the vanishing point.
   const blink = Math.sin(time * 5) > -0.4;
   ctx.fillStyle = blink ? PALETTE.runwayLight : '#7a6a2f';
-  for (let i = 0; i <= 6; i += 1) {
-    ctx.beginPath();
-    ctx.arc(x + (w / 6) * i, y - 4, 3, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.beginPath();
-    ctx.arc(x + (w / 6) * i, y + h + 4, 3, 0, Math.PI * 2);
-    ctx.fill();
+  for (let i = 0; i <= 5; i += 1) {
+    const t = i / 5;
+    const d = dNear + (dFar - dNear) * t;
+    const y = groundY(d, horizonY);
+    for (const side of [-1, 1]) {
+      const x = groundX(d, side * halfW, state.flight);
+      ctx.beginPath();
+      ctx.arc(x, y, 3.5 * (1 - depthFrac(d)) + 1, 0, Math.PI * 2);
+      ctx.fill();
+    }
   }
-  ctx.fillStyle = PALETTE.text;
-  ctx.font = '700 13px system-ui, sans-serif';
-  ctx.textAlign = 'center';
-  ctx.fillText(strip.name, x + w / 2, y - 12);
+  // Name above the far threshold — only the nearest strip is labelled,
+  // only when it is close enough to read, and offset right so the plane
+  // on the centreline never covers it.
+  if (showLabel && dNear <= 8) {
+    ctx.fillStyle = PALETTE.text;
+    ctx.font = '700 13px system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(strip.name, (xFarL + xFarR) / 2 + 120, yFar - 10);
+  }
 }
 
-function drawNextRing(ctx, state, horizonY) {
+function drawNextRing(ctx, state, horizonY, planeY) {
   const ring = nextRing(state.rings);
   if (!ring) return;
-  const ahead = ring.nm - state.flight.distanceNm;
+  const flight = state.flight;
+  const ahead = ring.nm - flight.distanceNm;
   if (ahead < -0.5 || ahead > 14) return;
-  const depth = Math.max(0.2, 1 - ahead / 15);
-  const x = VIEW.width / 2 + (ring.lateralNm - state.flight.lateralNm) * 90 * depth + 60 * depth;
-  const altDiff = ring.altitudeFt - state.flight.altitude;
-  const y = 320 - altDiff * 0.04 * depth - ahead * 3;
-  const radius = 40 + depth * 70;
-  const pulse = 1 + Math.sin(Date.now() / 280 + ring.pulse) * 0.06;
+  const f = depthFrac(Math.max(0.35, ahead));
+  // Keep the hoop on screen: a ring past the frame edge is invisible and
+  // unreadable, so clamp its centre to the frame.
+  const rx0 = Math.min(250, 26 + 300 * (1 - f));
+  let x = groundX(Math.max(0.35, ahead), ring.lateralNm, flight);
+  x = Math.max(rx0 * 0.55, Math.min(VIEW.width - rx0 * 0.55, x));
+  const y = planeY + (horizonY - planeY) * f - (ring.altitudeFt - flight.altitude) * 0.055 * (1 - f * 0.6);
+  const rx = Math.min(250, 26 + 300 * (1 - f));
+  const ry = rx * 0.52;
+  const pulse = 1 + Math.sin(Date.now() / 280 + ring.pulse) * 0.05;
+
+  // Tunnel depth: a fainter far face, joined to the near face.
+  const aheadFar = Math.max(0.35, ahead) + 1.4;
+  const fFar = depthFrac(aheadFar);
+  const xFar = groundX(aheadFar, ring.lateralNm, flight);
+  const yFar = planeY + (horizonY - planeY) * fFar - (ring.altitudeFt - flight.altitude) * 0.055 * (1 - fFar * 0.6);
+  const rxFar = Math.min(250, 26 + 300 * (1 - fFar));
+  const ryFar = rxFar * 0.52;
   ctx.save();
-  ctx.globalAlpha = 0.45 + depth * 0.5;
+  ctx.globalAlpha = 0.35;
   ctx.strokeStyle = PALETTE.ring;
-  ctx.lineWidth = 7 * depth + 2;
+  ctx.lineWidth = 3;
   ctx.beginPath();
-  ctx.arc(x, y, radius * pulse, 0, Math.PI * 2);
+  ctx.ellipse(xFar, yFar, rxFar * pulse, ryFar * pulse, 0, 0, Math.PI * 2);
   ctx.stroke();
+  ctx.globalAlpha = 0.3;
+  ctx.lineWidth = 2;
+  for (const [dx, dy] of [[-1, 0], [1, 0], [0, -1], [0, 1]]) {
+    ctx.beginPath();
+    ctx.moveTo(x + dx * rx * pulse, y + dy * ry * pulse);
+    ctx.lineTo(xFar + dx * rxFar * pulse, yFar + dy * ryFar * pulse);
+    ctx.stroke();
+  }
+  ctx.restore();
+
+  // Near face: glowing hoop.
+  ctx.save();
+  ctx.globalAlpha = 0.5 + (1 - f) * 0.45;
+  ctx.shadowColor = PALETTE.ring;
+  ctx.shadowBlur = 18;
+  ctx.strokeStyle = PALETTE.ring;
+  ctx.lineWidth = 7 * (1 - f) + 2;
+  ctx.beginPath();
+  ctx.ellipse(x, y, rx * pulse, ry * pulse, 0, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.shadowBlur = 0;
   ctx.strokeStyle = PALETTE.ringCore;
   ctx.lineWidth = 2.5;
   ctx.beginPath();
-  ctx.arc(x, y, radius * pulse, 0, Math.PI * 2);
+  ctx.ellipse(x, y, rx * pulse, ry * pulse, 0, 0, Math.PI * 2);
   ctx.stroke();
   ctx.fillStyle = PALETTE.text;
   ctx.font = '700 14px system-ui, sans-serif';
   ctx.textAlign = 'center';
-  ctx.fillText('RING', x, y - radius - 10);
+  ctx.fillText(`RING  ·  ${Math.max(0, ahead).toFixed(1)} NM`, x, y - ry - 12);
   ctx.restore();
 }
 
@@ -228,6 +367,52 @@ function centreText(ctx, text, y, size, colour, weight) {
   ctx.fillText(text, VIEW.width / 2, y);
 }
 
+function drawWorld(ctx, state, time, showRing, planeY) {
+  const flight = state.flight;
+  const altFactor = Math.max(0, Math.min(1, flight.altitude / 3500));
+  const horizonY = VIEW.horizonY - altFactor * 36 + flight.pitch * 1.2;
+  skyGradient(ctx);
+  drawSun(ctx, time);
+  drawClouds(ctx, state, time);
+
+  // Merapi on the horizon, left of the sun, with a smaller cone right.
+  drawVolcano(ctx, horizonY, time, 330, 540, 175, 0.15);
+  drawVolcano(ctx, horizonY, time, 1010, 380, 110, 0.45);
+
+  // Distance haze hugging the horizon.
+  const haze = ctx.createLinearGradient(0, horizonY - 30, 0, horizonY + 70);
+  haze.addColorStop(0, 'rgba(247, 178, 103, 0)');
+  haze.addColorStop(0.5, 'rgba(247, 178, 103, 0.22)');
+  haze.addColorStop(1, 'rgba(247, 178, 103, 0)');
+  ctx.fillStyle = haze;
+  ctx.fillRect(0, horizonY - 30, VIEW.width, 100);
+
+  drawGroundPlane(ctx, state, horizonY);
+  drawIslands(ctx, state, horizonY);
+
+  // Near foreground: grass verge at the very bottom of the frame.
+  const verge = ctx.createLinearGradient(0, GROUND_BOTTOM - 46, 0, GROUND_BOTTOM);
+  verge.addColorStop(0, 'rgba(47, 107, 79, 0)');
+  verge.addColorStop(1, 'rgba(38, 92, 66, 0.9)');
+  ctx.fillStyle = verge;
+  ctx.fillRect(0, GROUND_BOTTOM - 46, VIEW.width, 46);
+
+  // Every airstrip ahead, drawn as a runway receding to the horizon.
+  let nearestStrip = -1;
+  let nearestAhead = Infinity;
+  for (let i = 0; i < STRIPS.length; i += 1) {
+    const ahead = STRIPS[i].nm - state.flight.distanceNm;
+    if (ahead > -0.5 && ahead < nearestAhead) {
+      nearestAhead = ahead;
+      nearestStrip = i;
+    }
+  }
+  for (let i = 0; i < STRIPS.length; i += 1) {
+    drawStrip(ctx, state, i, horizonY, time, i === nearestStrip);
+  }
+  if (showRing !== false) drawNextRing(ctx, state, horizonY, planeY);
+}
+
 export function createRenderer(canvas) {
   const ctx = canvas.getContext('2d');
   let time = 0;
@@ -245,34 +430,37 @@ export function createRenderer(canvas) {
   function draw(state, screen, best) {
     time += 1 / 60;
     ctx.clearRect(0, 0, VIEW.width, VIEW.height);
-    // The title screen hides the target ring: it would sit behind the title.
-    drawWorld(ctx, state, time, screen !== SCREEN_TITLE);
-
     const flight = state.flight;
+
     if (screen === SCREEN_TITLE) {
-      // Plane parked on the home strip, dawn light, title below the HUD.
-      ctx.fillStyle = 'rgba(10, 14, 24, 0.45)';
-      ctx.fillRect(0, 0, VIEW.width, VIEW.height);
-      drawAircraft(ctx, { ...flight, bank: 0, throttle: 0 }, 640, 560, 1.05, time);
-      centreText(ctx, 'MERAPI RUN', 196, 84, PALETTE.text, 800);
-      centreText(ctx, 'A FLIGHT GAME OVER THE VOLCANIC ISLANDS OF INDONESIA', 232, 20, PALETTE.sun, 700);
+      // Parked on the home strip at dawn: runway receding ahead, the first
+      // ring tunnel glowing in the distance, Merapi on the horizon — the
+      // whole flight in one frame, HUD lit, title on top.
+      drawWorld(ctx, state, time, true, 560);
+      drawAircraft(ctx, { ...flight, bank: 0, throttle: 0 }, 640, 560, 1.0, time);
+      ctx.fillStyle = 'rgba(10, 14, 24, 0.28)';
+      ctx.fillRect(0, 0, VIEW.width, 240);
+      centreText(ctx, 'MERAPI RUN', 210, 78, PALETTE.text, 800);
+      centreText(ctx, 'A FLIGHT GAME OVER THE VOLCANIC ISLANDS OF INDONESIA', 244, 20, PALETTE.sun, 700);
       ctx.fillStyle = 'rgba(10, 14, 24, 0.78)';
-      ctx.fillRect(390, 258, 500, 150);
+      ctx.fillRect(390, 266, 500, 140);
       ctx.strokeStyle = PALETTE.panelEdge;
-      ctx.strokeRect(390.5, 258.5, 499, 149);
-      centreText(ctx, `${state.mission.name} — ${state.mission.blurb.toUpperCase()}`, 296, 17, PALETTE.ring, 700);
-      centreText(ctx, 'TAKE OFF · FLY THE RINGS · LAND TO BANK THE SORTIE', 328, 15, PALETTE.text, 600);
-      centreText(ctx, 'ARROWS / WASD FLY · SHIFT THROTTLE · SPACE BRAKE · G GEAR', 358, 14, PALETTE.muted, 600);
-      centreText(ctx, '1 RING RUN   2 ISLAND HOP   3 STORM DASH      M CYCLE MISSION', 386, 14, PALETTE.muted, 600);
+      ctx.strokeRect(390.5, 266.5, 499, 139);
+      centreText(ctx, `${state.mission.name} — ${state.mission.blurb.toUpperCase()}`, 304, 17, PALETTE.ring, 700);
+      centreText(ctx, 'TAKE OFF · FLY THE RINGS · LAND TO BANK THE SORTIE', 334, 15, PALETTE.text, 600);
+      centreText(ctx, 'ARROWS / WASD FLY · SHIFT THROTTLE · SPACE BRAKE · G GEAR', 362, 14, PALETTE.muted, 600);
+      centreText(ctx, '1 RING RUN   2 ISLAND HOP   3 STORM DASH      M CYCLE MISSION', 388, 14, PALETTE.muted, 600);
       if (Math.sin(time * 3) > -0.2) centreText(ctx, 'PRESS ENTER OR CLICK TO FLY', 452, 22, PALETTE.sun, 700);
       if (best > 0) centreText(ctx, `BEST SCORE ${best}`, 484, 15, PALETTE.muted, 600);
       drawHud(ctx, state, state.mission, state.mission.timeLimit);
       return;
     }
 
+    drawWorld(ctx, state, time, true, 480);
+
     if (screen === SCREEN_OVER) {
       if (state.crashed) {
-        drawWreck(ctx, 640, 560, 1.1, time);
+        drawWreck(ctx, 640, 520, 1.1, time);
         ctx.fillStyle = 'rgba(10, 14, 24, 0.55)';
         ctx.fillRect(0, 0, VIEW.width, VIEW.height);
         centreText(ctx, 'CRASHED', 210, 64, PALETTE.warn, 800);
@@ -287,9 +475,9 @@ export function createRenderer(canvas) {
       return;
     }
 
-    // Play and paused: the chase view.
-    const planeY = 470 - flight.pitch * 2;
-    drawAircraft(ctx, flight, 640, planeY, 1, time);
+    // Play and paused: the chase view, plane big in frame.
+    const planeY = 472 - flight.pitch * 2;
+    drawAircraft(ctx, flight, 640, planeY, 1.15, time);
     drawRain(ctx, state, time);
     const remaining = Math.max(0, state.mission.timeLimit - state.elapsed);
     drawHud(ctx, state, state.mission, remaining);

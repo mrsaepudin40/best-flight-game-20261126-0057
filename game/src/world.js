@@ -35,6 +35,7 @@ export function createWorld(random, mission) {
     message: '',
     messageTimer: 0,
     windPhase: 0,
+    takeoffGrace: 0,
   };
   resetFlight(flight, 120);
   updateGoal(state);
@@ -83,10 +84,15 @@ export function createWorld(random, mission) {
     if (flight.onGround && takeoffSpeedReached(flight)) {
       flight.onGround = false;
       flight.gearDown = false;
+      // A grace window after rotation: the plane is still at runway
+      // elevation for the first second, and the ground check below must
+      // not read that as a gear-up runway strike.
+      state.takeoffGrace = 1.5;
       events |= EVENT_TAKEOFF;
       state.message = 'AIRBORNE — GEAR UP, FLY THE RINGS';
       state.messageTimer = 3;
     }
+    if (state.takeoffGrace > 0) state.takeoffGrace -= dt;
 
     // Rings.
     const ring = nextRing(rings);
@@ -103,7 +109,7 @@ export function createWorld(random, mission) {
     // Ground contact: strip landing, terrain crash, or water ditching.
     const ground = groundHeightAt(terrain, flight.distanceNm);
     const strip = stripAt(terrain, flight.distanceNm);
-    if (flight.altitude <= Math.max(ground, strip ? strip.elevation : 0) + 2 && !flight.onGround) {
+    if (state.takeoffGrace <= 0 && flight.altitude <= Math.max(ground, strip ? strip.elevation : 0) + 2 && !flight.onGround) {
       const groundLevel = Math.max(ground, strip ? strip.elevation : 0);
       if (strip && flight.gearDown && flight.speed >= 55 && flight.speed <= 95 && Math.abs(flight.verticalSpeed) < 900) {
         flight.onGround = true;
@@ -211,7 +217,10 @@ export function createWorld(random, mission) {
       const ring = nextRing(rings);
       flight.onGround = false;
       flight.gearDown = false;
-      flight.distanceNm = ring ? ring.nm : 22;
+      // Park 0.8 nm short of the hoop: the settle pass must not fly
+      // through it (that would mark it passed and the next hoop, 8 nm
+      // away, would be the one on screen). The hoop fills the frame.
+      flight.distanceNm = ring ? ring.nm - 0.8 : 22;
       flight.altitude = ring ? ring.altitudeFt : 1800;
       flight.speed = 126;
       flight.throttle = 0.8;
@@ -221,8 +230,8 @@ export function createWorld(random, mission) {
       flight.fuel = 61;
       flight.lateralNm = ring ? ring.lateralNm : 0;
       state.elapsed = 132;
-      state.score = 480;
-      state.message = 'RING +100  ·  FUEL +6%';
+      state.score = 300;
+      state.message = 'THROUGH THE RING — HOLD YOUR LINE';
       state.messageTimer = 99;
       updateGoal(state);
       return;
